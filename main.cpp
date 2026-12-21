@@ -1,5 +1,5 @@
 // ============================================================
-//  animation_iron_doom  -  v1 : scene + timeline + dummy hero + cinematic camera
+//  animation_iron_doom  -  v2 : chest plate falls from the sky and snaps onto the hero
 //  Plain fixed-function OpenGL + GLUT (works in Code::Blocks / freeglut)
 //
 //  Controls:  SPACE pause/play   R restart   LEFT/RIGHT scrub 0.5s   ESC quit
@@ -141,6 +141,126 @@ static void drawDummy(float t) {
     glPopMatrix();
 }
 
+
+// ---------------- v2 : the falling chest plate ----------------
+static const float CH_T0 = 0.4f;     // starts falling
+static const float CH_TA = 1.6f;     // end of free-fall, magnets take over
+static const float CH_T1 = 2.2f;     // snaps onto the hero
+static const float CH_Y  = 1.35f;    // torso height
+
+// 0 before the lock, ramps to 1 right after the chest snaps on: the heart lights up
+static float heartGlow(float t) { return smooth(clamp01((t - CH_T1) / 0.6f)); }
+
+static void chestPose(float t, float* x, float* y, float* z, float* spin, float* tilt) {
+    float p  = clamp01((t - CH_T0) / (CH_T1 - CH_T0));
+    float tA = clamp01((t - CH_T0) / (CH_TA - CH_T0));
+    float tB = clamp01((t - CH_TA) / (CH_T1 - CH_TA));
+    float yA = 32.0f - 27.0f * tA * tA;                         // gravity: 32 -> 5
+    float yB = 5.0f - (5.0f - CH_Y) * (1 - powf(1 - tB, 3.0f)); // magnet braking: 5 -> torso
+    *y = (t < CH_TA) ? yA : yB;
+    float amp = powf(1 - p, 1.5f);                              // drifts in on a spiral
+    *x = 3.0f * amp * sinf(p * 6.0f);
+    *z = 3.0f * amp * cosf(p * 6.0f);
+    *spin = 540.0f * (1 - p) * (1 - p);
+    *tilt = 40.0f * (1 - p);
+}
+
+static void drawChestPlate(float t) {
+    glColor3f(0.90f, 0.92f, 0.96f);                              // white armor shell
+    box(0, 0, 0, 0.52f, 0.54f, 0.30f);
+    box(0, 0.30f, 0, 0.30f, 0.06f, 0.20f);                       // collar
+    glColor3f(0.10f, 0.65f, 0.80f);                              // cyan trim
+    box(0, 0.17f, 0.155f, 0.46f, 0.05f, 0.02f);
+    box(0, -0.20f, 0.155f, 0.40f, 0.05f, 0.02f);
+    box(-0.17f, 0, 0.155f, 0.03f, 0.40f, 0.02f);
+    box( 0.17f, 0, 0.155f, 0.03f, 0.40f, 0.02f);
+    glColor3f(0.90f, 0.92f, 0.96f);                              // shoulder pads
+    for (int s = -1; s <= 1; s += 2) {
+        glPushMatrix();
+        glTranslatef(0.31f * s, 0.24f, 0);
+        glScalef(0.9f, 0.7f, 1.0f);
+        glutSolidSphere(0.14, 16, 12);
+        glPopMatrix();
+    }
+    // glowing diamond core (no lighting, so it always glows)
+    glDisable(GL_LIGHTING);
+    float gl = heartGlow(t);
+    float pulse = 1.0f;                                         // steady, no blinking
+    float inten = (0.35f + 0.65f * gl) * pulse;
+    glColor3f(0.5f * inten + 0.45f * gl, 0.95f * inten + 0.05f * gl, 1.0f * inten);
+    glPushMatrix();
+    glTranslatef(0, 0.03f, 0.17f);
+    float gs = 1.0f + 0.7f * gl;
+    glScalef(0.065f * gs, 0.095f * gs, 0.04f * gs);
+    glutSolidOctahedron();                                       // radius 1 -> scaled below
+    glPopMatrix();
+    glEnable(GL_LIGHTING);
+}
+
+static void drawChest(float t) {
+    float x, y, z, sp, ti;
+    chestPose(t, &x, &y, &z, &sp, &ti);
+    glPushMatrix();
+    glTranslatef(x, y, z);
+    glRotatef(sp, 0, 1, 0);
+    glRotatef(ti, 1, 0, 0);
+    drawChestPlate(t);
+    glPopMatrix();
+}
+
+// glow, trail and impact flash (additive, drawn last)
+static void drawChestFX(float t) {
+    glDisable(GL_LIGHTING); glDisable(GL_FOG);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glDepthMask(GL_FALSE);
+    float x, y, z, sp, ti;
+    chestPose(t, &x, &y, &z, &sp, &ti);
+
+    if (t > CH_T0 && t < CH_T1) {                                // falling: halo + trail
+        for (int i = 1; i <= 3; i++) {
+            glColor4f(0.3f, 0.8f, 1.0f, 0.10f);
+            glPushMatrix(); glTranslatef(x, y, z);
+            glutSolidSphere(0.35 + 0.22 * i, 16, 12);
+            glPopMatrix();
+        }
+        glLineWidth(5);
+        glBegin(GL_LINE_STRIP);
+        for (int i = 0; i <= 30; i++) {
+            float tt = t - i * 0.025f;
+            if (tt < CH_T0) break;
+            float a, b, c, d, e; chestPose(tt, &a, &b, &c, &d, &e);
+            glColor4f(0.4f, 0.9f, 1.0f, 0.9f * (1 - i / 30.0f));
+            glVertex3f(a, b, c);
+        }
+        glEnd();
+    }
+    if (t >= CH_T1 && t < CH_T1 + 0.7f) {                        // snap flash + shockwave ring
+        float k = 1 - (t - CH_T1) / 0.7f;
+        glColor4f(0.7f, 0.95f, 1.0f, 0.55f * k);
+        glPushMatrix(); glTranslatef(0, CH_Y, 0);
+        glutSolidSphere(0.35 + (1 - k) * 1.6, 20, 14);
+        glPopMatrix();
+        glColor4f(0.5f, 0.9f, 1.0f, 0.9f * k);
+        glPushMatrix(); glTranslatef(0, CH_Y, 0); glRotatef(90, 1, 0, 0);
+        glutSolidTorus(0.02, 0.3 + (1 - k) * 3.5, 8, 48);
+        glPopMatrix();
+    }
+    float gl = heartGlow(t);
+    if (gl > 0) {                                                // glowing heart
+        float pulse = 1.0f;
+        float bx = 0, by = CH_Y + 0.03f, bz = 0.20f;
+        for (int i = 1; i <= 4; i++) {
+            glColor4f(0.35f, 0.9f, 1.0f, 0.22f * gl * pulse / i);
+            glPushMatrix(); glTranslatef(bx, by, bz);
+            glutSolidSphere(0.06 + 0.07 * i * (0.8 + 0.5 * gl), 16, 12);
+            glPopMatrix();
+        }
+    }
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glEnable(GL_LIGHTING); glEnable(GL_FOG);
+}
+
 // ---------------- cinematic camera (Catmull-Rom through key poses) ----------------
 struct CamKey { float e[3], t[3], fov; };
 static const CamKey KEYS[] = {
@@ -152,7 +272,7 @@ static const CamKey KEYS[] = {
     {{ 2.8f, 1.2f, 4.8f}, { 0.0f, 1.1f, 0.0f}, 40},   // 5: settle
 };
 static const int   NKEYS = sizeof(KEYS) / sizeof(KEYS[0]);
-static const float SEG   = 2.0f;                         // seconds between keys
+static const float SEG   = 1.4f;                         // seconds between keys
 
 static float catmull(float p0, float p1, float p2, float p3, float u) {
     return 0.5f * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u * u
@@ -199,7 +319,7 @@ static void drawOverlay(float t) {
         glRectf(0, gH - bar, gW, gH);
     }
     char buf[96];
-    snprintf(buf, sizeof buf, "v1   t = %.1fs   %s", t, gPaused ? "[paused]" : "");
+    snprintf(buf, sizeof buf, "v2   t = %.1fs   %s", t, gPaused ? "[paused]" : "");
     glColor3f(1, 1, 1);
     glRasterPos2f(14, 12);
     for (char* c = buf; *c; c++) glutBitmapCharacter(GLUT_BITMAP_HELVETICA_12, *c);
@@ -216,6 +336,14 @@ static void display() {
 
     float e[3], tg[3], fov;
     cameraAt(gTime, e, tg, &fov);
+    {   // while the chest falls, the camera looks at it, then hands back to the path
+        float cx, cy, cz, sp, ti;
+        chestPose(gTime, &cx, &cy, &cz, &sp, &ti);
+        float rise = smooth(clamp01(gTime / 0.5f));
+        float fall = 1 - smooth(clamp01((gTime - CH_T1) / 0.8f));
+        float w = rise * fall;
+        tg[0] = lerpf(tg[0], cx, w); tg[1] = lerpf(tg[1], cy, w); tg[2] = lerpf(tg[2], cz, w);
+    }
 
     glMatrixMode(GL_PROJECTION); glLoadIdentity();
     gluPerspective(fov, (double)gW / gH, 0.1, 400.0);
@@ -224,10 +352,27 @@ static void display() {
 
     GLfloat lightPos[] = { -0.6f, 0.5f, 0.7f, 0.0f };        // low warm sun
     glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+    {   // cyan point light that travels with the chest and lights the ground below it
+        float cx, cy, cz, sp, ti;
+        chestPose(gTime, &cx, &cy, &cz, &sp, &ti);
+        float k = (gTime < CH_T1 + 0.7f) ? 1.0f : 0.0f;
+        GLfloat lp[] = { cx, cy, cz, 1.0f }, ld[] = { 0.3f * k, 1.0f * k, 1.3f * k, 1 };
+        float hg = heartGlow(gTime);
+        if (gTime >= CH_T1 + 0.7f) {                              // heart light on the armor
+            lp[0] = 0; lp[1] = CH_Y + 0.05f; lp[2] = 1.4f;
+            ld[0] = 0.10f * hg; ld[1] = 0.32f * hg; ld[2] = 0.42f * hg;
+        }
+        glLightfv(GL_LIGHT1, GL_POSITION, lp);
+        glLightfv(GL_LIGHT1, GL_DIFFUSE, ld);
+        glLightf(GL_LIGHT1, GL_QUADRATIC_ATTENUATION, 0.01f);
+        glEnable(GL_LIGHT1);
+    }
 
     drawGround();
     drawRubble();
     drawDummy(gTime);
+    drawChest(gTime);
+    drawChestFX(gTime);
     drawOverlay(gTime);
 
     if (gShot) {                                             // headless screenshot
@@ -291,7 +436,7 @@ int main(int argc, char** argv) {
         }
     glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
     glutInitWindowSize(gW, gH);
-    glutCreateWindow("Animation - v1");
+    glutCreateWindow("Animation - v2");
     initGL();
     glutDisplayFunc(display);
     glutReshapeFunc(reshape);
